@@ -236,6 +236,7 @@ var pack_files := {}           # player id -> the .zip they came in
 var pack_dialog: FileDialog
 var card_drag := false
 var ball_meshes := {}
+var studio                      # portrait.gd: lights, materials and stance of the locker-room figures
 var ribbon_mat: ShaderMaterial
 var card_spin := 0.4            # radians per second
 var card_rest := 0.0            # seconds since they were last touched
@@ -1943,41 +1944,10 @@ func _get_model(c: String, kind: String) -> Node3D:
 
 
 func _stand_in(c: String) -> Node3D:
-	# no locker-room figure yet: use the player model, cartoon shaded, with their arms lowered from the A-pose
+	# no locker-room figure yet: the player model takes its place, in a natural stance (see portrait.gd)
 	var n := _get_model(c, "player")
-	if n == null:
-		return null
-	for m in n.find_children("*", "MeshInstance3D", true, false):
-		var old: Material = m.mesh.surface_get_material(0)
-		var tex: Texture2D = (old as BaseMaterial3D).albedo_texture if old is BaseMaterial3D else null
-		var mk := "%s/%s" % [c, m.name]
-		if not smooth_cache.has(mk):
-			smooth_cache[mk] = _smooth_mesh(m.mesh)
-		m.mesh = smooth_cache[mk]
-		var mat := ShaderMaterial.new()
-		mat.shader = load("res://toon.gdshader")
-		mat.set_shader_parameter("albedo_tex", tex)
-		var ink := ShaderMaterial.new()
-		ink.shader = load("res://outline.gdshader")
-		ink.set_shader_parameter("albedo_tex", tex)
-		mat.next_pass = ink
-		m.material_override = mat
-	for k in n.find_children("*", "Skeleton3D", true, false):
-		var sk: Skeleton3D = k
-		for b in sk.get_bone_count():
-			var bn := sk.get_bone_name(b)
-			var turn := Quaternion()
-			if bn.ends_with("LeftArm"):
-				turn = Quaternion(Vector3(0, 0, 1), deg_to_rad(-30.0))
-			elif bn.ends_with("RightArm"):
-				turn = Quaternion(Vector3(0, 0, 1), deg_to_rad(30.0))
-			elif bn.ends_with("LeftForeArm") or bn.ends_with("RightForeArm"):
-				turn = Quaternion(Vector3(1, 0, 0), deg_to_rad(-22.0))
-			else:
-				continue
-			var gp := sk.get_bone_global_pose(b)
-			gp.basis = Basis(turn) * gp.basis
-			sk.set_bone_global_pose(b, gp)
+	if n != null:
+		n.set_meta("stand_in", true)
 	return n
 
 
@@ -2857,18 +2827,9 @@ func _build_locker_room() -> void:
 	gallery_hint = locker._label("GALLERY", 90, 0.16, locker.at(675, 541), Pop.YELLOW, 0.34)
 	# studio lighting on the figure
 	var fp := CARD_POS - o
-	for d in [[Vector3(1.3, 0.9, 2.0), 1.9, Color(1.0, 0.96, 0.92)], [Vector3(-1.8, 0.4, 1.8), 0.8, Color(0.703, 0.78, 0.742)],
-			[Vector3(-1.3, 1.0, -1.6), 2.4, Color(1, 0.592, 0.49)], [Vector3(1.5, 0.8, -1.6), 2.4, Color(0.45, 0.8, 1.0)]]:
-		var sp := SpotLight3D.new()
-		room.add_child(sp)
-		sp.position = fp + Vector3(0, 0.6, 0) + d[0]
-		sp.look_at(o + fp + Vector3(0, 0.6, 0))
-		sp.spot_range = 7.0
-		sp.spot_angle = 34.0
-		sp.light_energy = d[1]
-		sp.light_color = d[2]
-		sp.light_specular = 0.2
-		sp.light_cull_mask = 1
+	studio = load("res://portrait.gd").new()
+	studio.g = self
+	studio.build(room, fp)
 	_build_cards()
 
 
@@ -3043,6 +3004,11 @@ func _build_card(c: String, kind := "locker") -> Node3D:
 	var ap := _play_loop(m)
 	if ap != null:
 		_note_hips(holder, m)
+	studio.dress(c, "player" if m.has_meta("stand_in") else kind, m, sc)
+	if m.has_meta("stand_in"):
+		for sk: Skeleton3D in m.find_children("*", "Skeleton3D", true, false):
+			var mis := m.find_children("*", "MeshInstance3D", true, false)
+			studio.pose(sk, studio.body_widths(sk, mis[0]))
 	pose_holders[key] = holder
 	if not card_models.has(c):
 		card_models[c] = holder
@@ -3258,6 +3224,7 @@ func _update_card(delta: float) -> void:
 	if holder == null:
 		return
 	_keep_in_place(holder)
+	studio.breathe()
 	card_rest += delta
 	if not (card_drag or pose_busy or settings_open or gallery_open or controls_open) and card_rest > 4.0:
 		pose_wait -= delta
@@ -5273,6 +5240,7 @@ func _process(delta: float) -> void:
 	if cam_snap:
 		k = 1.0
 		cam_snap = false
+	cam.environment = studio.environment() if studio != null and card_root != null and card_root.visible else null
 	cam.position = cam.position.lerp(target_pos, k)
 	var want := cam.global_transform.looking_at(look, Vector3.UP).basis.get_rotation_quaternion()
 	cam.quaternion = cam.quaternion.slerp(want, k)
