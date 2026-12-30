@@ -16,3 +16,5 @@ Run from the editor, the packs and models folders are in the game's user folder
 (Project > Open User Data Folder).
 
 Fonts: Rye and Lilita One, both under the SIL Open Font License.
+
+To add your own character, see pack_maker/README.md.
