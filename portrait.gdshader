@@ -7,12 +7,25 @@ uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, re
 uniform sampler2D rough_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D metal_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D gloss_tex : hint_default_black, filter_linear_mipmap, repeat_disable;   // optional: where it is wet (eyes)
+uniform sampler2D glow_tex : hint_default_black, filter_linear_mipmap, repeat_disable;   // optional: trim that lights up (see led_face.gd)
+uniform vec3 glow_col : source_color = vec3(0.1, 0.5, 1.0);
+uniform float glow_amt = 0.0;
+uniform float glow_swap = 0.0;
+uniform vec3 glow_key : source_color = vec3(0.0);   // or: everything painted in this colour lights up
+
+float trim_of(vec2 at, vec3 paint) {
+	float hi = max(paint.r, max(paint.g, paint.b));
+	float k = max(glow_key.r, max(glow_key.g, glow_key.b));
+	float same = k > 0.0 ? smoothstep(0.42, 0.2, distance(paint / max(hi, 0.001), glow_key / k)) * smoothstep(0.015, 0.06, hi) : 0.0;
+	return max(texture(glow_tex, at).r, same * 0.4);
+}
 uniform vec4 rough_ch = vec4(1.0, 0.0, 0.0, 0.0);
 uniform vec4 metal_ch = vec4(1.0, 0.0, 0.0, 0.0);
 uniform vec4 tint : source_color = vec4(1.0);
 uniform float rough_mul = 1.0;
 uniform float metal_mul = 0.0;
 uniform float has_normal = 0.0;
+uniform float real = 0.0;              // 1 = a detailed, lifelike model: gentler skin light, no depth carved from its photos
 uniform float relief = 1.0;            // depth taken from the painting
 uniform float per_metre = 1.0;         // model units in one metre of figure
 varying vec3 rest;
@@ -67,18 +80,26 @@ void fragment() {
 	vec3 c = base * (1.0 + micro * 0.1);
 	c = mix(c, c * vec3(1.02, 0.97, 0.96), skin * clamp(mottling * 1.6 + 0.3, 0.0, 1.0));
 	c = mix(c, c * mix(0.12, 0.86, smoothstep(0.25, 0.7, mx)), gloss);   // wet eyes: black pupils, whites that are not paper
-	c /= 1.0 + 0.55 * smoothstep(0.35, 1.0, lum(c));   // pale skin and white shirts keep their shading under the lamps
+	c /= 1.0 + mix(0.55, 0.62, real) * smoothstep(0.35, 1.0, lum(c));   // pale skin and white shirts keep their shading under the lamps
 	ALBEDO = c;
 	float rough = clamp(dot(texture(rough_tex, UV), rough_ch) * rough_mul, 0.0, 1.0);
 	rough = mix(clamp(rough, 0.5, 1.0), clamp(rough * 0.72, 0.36, 0.62) + pore * 0.08 * close, skin);
+	rough = mix(rough, max(rough, mix(0.8, 0.62, skin)), real);
 	ROUGHNESS = mix(mix(rough, 0.24, clamp(metal, 0.0, 1.0)), 0.17, gloss);
 	METALLIC = clamp(metal, 0.0, 1.0) * (1.0 - gloss);
 	SPECULAR = mix(mix(0.3, 0.5, skin), 0.38, gloss);
-	SSS_STRENGTH = skin * 0.32;
-	BACKLIGHT = vec3(0.42, 0.09, 0.05) * skin;
+	SPECULAR *= mix(1.0, 0.62, real);
+	SSS_STRENGTH = skin * mix(0.32, 0.13, real);
+	BACKLIGHT = vec3(0.42, 0.09, 0.05) * skin * mix(1.0, 0.3, real);
 	RIM = cloth * 0.32;
 	RIM_TINT = 0.7;
 	float dent = clamp((lum(textureLod(albedo_tex, UV, 3.0).rgb) - lum(base)) * 1.6, 0.0, 0.5);
 	AO = 1.0 - dent * (1.0 - gloss);
 	AO_LIGHT_AFFECT = 0.35;
+	float trim = trim_of(UV, base);
+	{ // those parts take on the colour of the mood
+		float on = smoothstep(0.012, 0.045, trim) * glow_swap;
+		ALBEDO = mix(ALBEDO, glow_col * max(ALBEDO.r, max(ALBEDO.g, ALBEDO.b)), on);
+	}
+	EMISSION += glow_col * trim * glow_amt;
 }

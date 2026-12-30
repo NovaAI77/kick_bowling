@@ -99,15 +99,26 @@ func dress(c: String, kind: String, model: Node3D, tall: float) -> void:
 			looks.append(m.get_active_material(s))
 		if m.has_meta("own_look"):
 			looks = m.get_meta("own_look")
+		# more triangles than smoothing would ever make: a sculpted, lifelike model
+		var dense := 0
+		for s in m.mesh.get_surface_count():
+			dense += maxi(m.mesh.surface_get_array_index_len(s), m.mesh.surface_get_array_len(s))
 		m.mesh = _finer(m.mesh, c, kind, m.name, ours)
 		m.material_override = null
 		for s in m.mesh.get_surface_count():
-			m.set_surface_override_material(s, _look(looks[mini(s, looks.size() - 1)], c if ours else "", tall))
+			m.set_surface_override_material(s, _look(looks[mini(s, looks.size() - 1)], c if ours else "", tall, dense > 1200000))
 		m.layers = LAYER
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
 
-func _look(old: Material, own: String, tall: float) -> Material:
+func skin_of(m: MeshInstance3D) -> Texture2D:
+	var a := m.get_active_material(0)
+	if a is ShaderMaterial:
+		return (a as ShaderMaterial).get_shader_parameter("albedo_tex")
+	return (a as BaseMaterial3D).albedo_texture if a is BaseMaterial3D else null
+
+
+func _look(old: Material, own: String, tall: float, fine := false) -> Material:
 	var b := old as BaseMaterial3D
 	# see-through parts (glasses, hair cut-outs), cel-shaded and vertex-painted models keep the look they came with
 	if b == null or b.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or b.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED or b.vertex_color_use_as_albedo:
@@ -120,6 +131,8 @@ func _look(old: Material, own: String, tall: float) -> Material:
 	m.set_shader_parameter("rough_mul", b.roughness)
 	m.set_shader_parameter("metal_mul", b.metallic)
 	m.set_shader_parameter("per_metre", tall)
+	m.set_shader_parameter("real", 1.0 if fine else 0.0)
+	m.set_shader_parameter("relief", 0.12 if fine else 1.0)
 	if b.roughness_texture != null:
 		m.set_shader_parameter("rough_tex", b.roughness_texture)
 		m.set_shader_parameter("rough_ch", ch[b.roughness_texture_channel])

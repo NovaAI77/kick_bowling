@@ -22,3 +22,4 @@ Fonts: Rye and Lilita One, both under the SIL Open Font License.
 To add your own character, see pack_maker/README.md.
 
 To build the Windows installer, see installer/README.md.
+led_face.gd    light-up faces for character packs (see pack_maker/LED FACES.md)
