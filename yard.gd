@@ -271,7 +271,6 @@ static func _string_lights(g: Node3D, st: Dictionary) -> void:
 		for sd in [-1.0, 1.0]:
 			_part(g, _cyl(0.06, 0.085, 4.6, 12), wood, Vector3(sd * (EDGE + 0.12), 2.2, z))
 		tops.append([Vector3(-EDGE - 0.12, 4.42, z), Vector3(EDGE + 0.12, 4.42, z)])
-	var bulbs: Array = []
 	var runs: Array = []
 	for i in tops.size():
 		runs.append([tops[i][0], tops[i][1], 0.62])
@@ -279,29 +278,41 @@ static func _string_lights(g: Node3D, st: Dictionary) -> void:
 			runs.append([tops[i - 1][i % 2], tops[i][1 - i % 2], 0.7])
 			for e in 2:
 				runs.append([tops[i - 1][e], tops[i][e], 0.4])
-	for r in runs:
-		var pts: Array = []
-		var n := int((r[0] as Vector3).distance_to(r[1]) / 0.42)
-		for k in n + 1:
-			var t := float(k) / n
-			var p: Vector3 = (r[0] as Vector3).lerp(r[1], t) - Vector3(0, float(r[2]) * 4.0 * t * (1.0 - t), 0)
-			pts.append(p)
-			if k > 0 and k < n:
-				bulbs.append(p)
-		g._tube(pts, 0.009, wire)
 	var glass: Array = [_ball(0.052, 0.13), _cyl(0.02, 0.024, 0.05, 8)]
-	for part in 2:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = glass[part]
-		mm.instance_count = bulbs.size()
-		for i in bulbs.size():
-			mm.set_instance_transform(i, Transform3D(Basis(), (bulbs[i] as Vector3) - Vector3(0, 0.1 if part == 0 else 0.025, 0)))
-		var mi := MultiMeshInstance3D.new()
-		mi.multimesh = mm
-		mi.material_override = g._glow(Color(1.0, 0.74, 0.36), 0.7 + float(st["lamp"]) * 0.75) if part == 0 else wire
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		g.add_child(mi)
+	# the ones that cross over in front of the skee-ball board are kept apart, so they can come down for that game
+	for group in 2:
+		var holder := Node3D.new()
+		g.add_child(holder)
+		var bulbs: Array = []
+		for r in runs:
+			var a: Vector3 = r[0]
+			var b: Vector3 = r[1]
+			var across: bool = absf(a.x - b.x) > 1.0 and minf(a.z, b.z) < -5.0 and maxf(a.z, b.z) > -12.0
+			if across != (group == 1):
+				continue
+			var pts: Array = []
+			var n := int(a.distance_to(b) / 0.42)
+			for k in n + 1:
+				var t := float(k) / n
+				var p: Vector3 = a.lerp(b, t) - Vector3(0, float(r[2]) * 4.0 * t * (1.0 - t), 0)
+				pts.append(p)
+				if k > 0 and k < n:
+					bulbs.append(p)
+			g._tube_on(pts, 0.009, wire, holder)
+		for part in 2:
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = glass[part]
+			mm.instance_count = bulbs.size()
+			for i in bulbs.size():
+				mm.set_instance_transform(i, Transform3D(Basis(), (bulbs[i] as Vector3) - Vector3(0, 0.1 if part == 0 else 0.025, 0)))
+			var mi := MultiMeshInstance3D.new()
+			mi.multimesh = mm
+			mi.material_override = g._glow(Color(1.0, 0.74, 0.36), 0.7 + float(st["lamp"]) * 0.75) if part == 0 else wire
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			holder.add_child(mi)
+		if group == 1:
+			g.skee.in_front.append(holder)
 	for i in 6:
 		for x in [-2.1, 2.1]:
 			_omni(g, Vector3(x, 3.5, 5.0 - i * 4.3), 6.5, float(st["lamp"]) * 0.3, Color(1.0, 0.76, 0.46))

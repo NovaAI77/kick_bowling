@@ -6,12 +6,13 @@ const TABS := [["type", "BALL TYPE"], ["ball", "COLORS"], ["ball", "SPECIAL"], [
 const START := 10
 # id, name, price, then the colours
 const ITEMS := {
-	# how the ball plays (main.gd BALL_TYPES has the numbers), a color for the picture, and what to say about it
+	# how the ball plays (ball_physics.gd has the numbers), a color for the picture, and what to say about it
 	"type": [
 		["own", "Power Ball", 0, [], ["Heavy and true.", "Made for strikes."]],
 		["beach", "Beach Ball", 15, ["ff4f9e", "3a0420", "ffd0e8", "aee9ff"], ["Light and floaty.", "Huge curves, few pins."]],
 		["cannon", "Cannonball", 30, ["2a2a34", "050507", "8f8fa8", "55556a"], ["Slow and massive.", "Barely curls or hops."]],
 		["real", "Real Soccer Ball", 0, ["17171d", "050507", "ffffff", "fbfaff"], ["Real weight, bounce,", "swerve and dip."]],
+		["custom", "Custom Ball", 100, ["ff7a1a", "2a0c02", "fff0c0", "ffd21f"], ["Tune everything:", "make it your own."]],
 	],
 	# colours, then which surface it has (see ball.gdshader)
 	"ball": [
@@ -75,6 +76,7 @@ var chip: Control
 var say := ""
 var spin_nodes: Array = []
 var body: Control
+var lab                         # ball_lab.gd: the custom ball's sliders
 
 
 func load_save() -> void:
@@ -113,8 +115,8 @@ func price(kind: String, id: String) -> int:
 
 
 func fits(kind: String, id: String) -> bool:
-	# the real soccer ball weighs far less than a pin, so it is only for skee-ball. No map has that yet
-	return kind != "type" or id != "real" or g.ST.has("skee")
+	# the real soccer ball weighs far less than a pin, so it is only for skee-ball, where every ball plays like it
+	return kind != "type" or id != "real"
 
 
 func has(kind: String, id: String) -> bool:
@@ -122,7 +124,11 @@ func has(kind: String, id: String) -> bool:
 
 
 func colors(kind: String) -> Array:
-	return (item(kind, worn[kind])[3] as Array).map(func(c: String) -> Color: return Color(c))
+	return colors_of(kind, worn[kind])
+
+
+func colors_of(kind: String, id: String) -> Array:
+	return (item(kind, id)[3] as Array).map(func(c: String) -> Color: return Color(c))
 
 
 func finish() -> int:
@@ -224,7 +230,7 @@ func _fill() -> void:
 		if kind == "streak":
 			per = 3
 		elif kind == "type":
-			per = 4
+			per = 5
 			big = true
 		var sz := Vector2(1360.0 / per - 16.0, 588 if big else 286)
 		# plain colours and special balls are the same kind of thing on two pages
@@ -287,7 +293,7 @@ func _stage(vp: SubViewport, kind: String, it: Array) -> void:
 			mi.mesh = g.ball_mesh(0.5)
 			mi.material_override = g._ball_look(it[3], it[4] if kind == "ball" else (1 if it[3].is_empty() else 0))
 			(mi.material_override.next_pass as ShaderMaterial).set_shader_parameter("width", 0.014)
-			cm.position = Vector3(0, 0, 2.3) if kind == "ball" else Vector3(0, -0.12, 3.5)
+			cm.position = Vector3(0, 0, 2.3) if kind == "ball" else Vector3(0, -0.12, 4.4)
 			n.rotation.x = 0.35
 		else:
 			mi.mesh = g.pin_mesh
@@ -324,6 +330,7 @@ func _draw() -> void:
 func show_tab(i: int) -> void:
 	tab = posmod(i, TABS.size())
 	say = ""
+	lab.visible = false
 	for k in grids.size():
 		grids[k].visible = k == tab
 	_refresh()
@@ -334,7 +341,7 @@ func show_tab(i: int) -> void:
 func _press(c: Cell) -> void:
 	say = ""
 	if not fits(c.kind, c.id):
-		say = "Too light for pins. It's for skee-ball, coming later."
+		say = "Too light for pins. In skee-ball you always get this one, in your own colors."
 		_refresh()
 		return
 	if has(c.kind, c.id):
@@ -342,11 +349,17 @@ func _press(c: Cell) -> void:
 			worn[c.kind] = c.id
 			g._sfx("knock", -14.0, 1.2)
 			_changed()
+			if c.id == "custom" and c.kind == "type":
+				lab.open()
+				return
 		else:
 			say = "It's yours. Walk over to it from the lane."
 	elif buy(c.kind, c.id):
 		g._sfx("perfect", -8.0)
 		say = "Unlocked!"
+		if c.id == "custom" and c.kind == "type":
+			lab.open()
+			return
 	else:
 		say = "%d more tokens and it's yours." % (price(c.kind, c.id) - tokens)
 	_refresh()
@@ -369,6 +382,12 @@ func _refresh() -> void:
 func start() -> void:
 	if grids.is_empty():
 		_fill()
+		lab = load("res://ball_lab.gd").new()
+		lab.g = g
+		lab.shop = self
+		lab.position = Vector2(20, 190)
+		body.add_child(lab)
+		lab.build()
 	open = true
 	visible = true
 	show_tab(tab)
@@ -383,7 +402,10 @@ func close() -> void:
 
 
 func input(e: InputEvent) -> void:
-	if e.is_action_pressed("ui_cancel") or e.is_action_pressed("wb_shop"):
+	if lab.visible and e.is_action_pressed("ui_cancel"):
+		lab.close()
+		get_viewport().set_input_as_handled()
+	elif e.is_action_pressed("ui_cancel") or e.is_action_pressed("wb_shop"):
 		close()
 		get_viewport().set_input_as_handled()
 	elif e.is_action_pressed("wb_aim_left"):
@@ -452,7 +474,7 @@ class Cell extends Button:
 			Pop.text(self, "SKEE-BALL ONLY", lab.position + Vector2(96, 24), 20, Pop.YELLOW)
 		elif on:
 			Pop.box(self, lab, 17, Pop.AMBER, Pop.INK, 4, 0)
-			Pop.text(self, "IN USE", lab.position + Vector2(66, 24), 20, Color.WHITE)
+			Pop.text(self, "TUNE IT" if id == "custom" and kind == "type" else "IN USE", lab.position + Vector2(66, 24), 20, Color.WHITE)
 		elif mine:
 			Pop.box(self, lab, 17, Color("2fb86a"), Pop.INK, 4, 0)
 			Pop.text(self, "UNLOCKED" if kind == "machine" else "USE", lab.position + Vector2(66, 24), 20, Color.WHITE)

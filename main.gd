@@ -12,8 +12,6 @@ const PITCH := 1.84          # lane-to-lane spacing
 var N_SIDE := 1              # neighbouring lanes on each side (3 lanes in all)
 const HALL_W := 3.95
 const CEIL_Y := 4.6
-const OIL_END := -12.2
-const MAX_SPIN := 20.0
 const BALL_R := 0.125
 const PIN_H := 0.55
 const PIN_COM := 0.2310
@@ -34,16 +32,6 @@ const ANIMS := {"roll": "res://characters/kick_big.scn", "tap": "res://character
 	"hiphop": "res://characters/party_hiphop.scn", "excited": "res://characters/party_excited.scn"}
 # celebrations: name on the button, and the seconds of the clip to show
 const PARTIES := {"rally": ["Cheer", 0.3, 5.4], "victory": ["Victory", 1.0, 5.4], "hiphop": ["Hip Hop", 0.0, 7.4], "excited": ["Excited", 0.0, 6.4]}
-# how each kind of ball plays, next to the Power Ball: weight, bounce, how fast it leaves the boot, how much it bends,
-# how high it hops, how hard gravity pulls and how much the air slows it. "kg" is a real weight that ignores the slider.
-const BALL_TYPES := {
-	"own": {},
-	"beach": {"mass": 0.2, "bounce": 1.2, "speed": 0.8, "curl": 2.1, "up": 1.7, "fall": 0.42, "air": 0.012},
-	"cannon": {"mass": 1.5, "bounce": 0.1, "speed": 0.7, "curl": 0.3, "up": 0.35, "fall": 1.3},
-	# regulation size 5: 430 g, comes back up to about 60% of a drop. Kept for skee-ball: it can't move these pins
-	"real": {"kg": 0.43, "bounce_abs": 0.77, "speed": 1.15, "curl": 1.25, "up": 1.2, "air": 0.02},
-}
-const CURL := 0.0075          # sideways bend per metre at full curl
 const RUN_D := 2.7            # metres of run before the kick clip takes over
 const SOFT := 0.35             # below this they walks up to the ball
 const HARD := 0.7              # above this they sprints, the camera cuts to the side and the streaks are full
@@ -320,13 +308,14 @@ var frame10: Array = []
 
 var prompt: Control             # the row of key hints along the bottom
 var shop                        # unlocks.gd: tokens and what they open
+var cage                        # cage.gd: the wire net over the lane, and the ball coming back at the player
+var skee                        # skee.gd: the skee-ball rig and its rules
 var arcade                      # arcade.gd: the machines and walking over to them
 var coin_chip: Control
 var shop_button: Button
 var banner: Label
 var power_bar: ProgressBar
-var ball_bounce := 0.6        # Settings sliders, 0..1
-var ball_weight := 0.5
+var phys                        # ball_physics.gd: every number about how the ball behaves
 var last_vy := 0.0
 var hit_at := 0.0
 var squash := 0.0
@@ -356,8 +345,14 @@ func _ready() -> void:
 	shop = load("res://unlocks.gd").new()
 	shop.g = self
 	shop.load_save()
+	phys = load("res://ball_physics.gd").new()
+	phys.g = self
+	phys.load_custom()
 	arcade = load("res://arcade.gd").new()
 	arcade.g = self
+	skee = load("res://skee.gd").new()
+	skee.g = self
+	skee.load_best()
 	_load_galleries()
 	if OS.get_environment("WB_CHAR") != "":
 		char_index = int(OS.get_environment("WB_CHAR"))
@@ -368,6 +363,10 @@ func _ready() -> void:
 		load("res://zen.gd").build(self)
 	else:
 		load("res://yard.gd").build(self)
+	skee.build()
+	cage = load("res://cage.gd").new()
+	cage.g = self
+	cage.build()
 	_build_ball()
 	_build_effects()
 	_build_bowler()
@@ -536,7 +535,7 @@ func _turf(pos: Vector3, size: Vector2, marks: bool) -> void:
 		add_child(mi)
 
 
-func _bumper(x: float, w: float, length: float, mat: Material) -> void:
+func _bumper(x: float, w: float, length: float, mat: Material) -> MeshInstance3D:
 	# a D-shaped cushion swept down the lane; the front end closes in a smooth rounded nose
 	var h := WALL_H + 0.02
 	var prof: Array = [Vector2(-w * 0.5, 0.0), Vector2(-w * 0.5, h * 0.5)]
@@ -568,11 +567,13 @@ func _bumper(x: float, w: float, length: float, mat: Material) -> void:
 	mi.material_override = mat
 	mi.position = Vector3(x, 0, 0.06)
 	add_child(mi)
+	return mi
 
 
-func _static_box(pos: Vector3, size: Vector3, friction: float, bounce: float) -> void:
+func _static_box(pos: Vector3, size: Vector3, friction: float, bounce: float) -> MeshInstance3D:
 	var b := _box(pos, size, _mat(Color(0, 0, 0)), true, friction, bounce)
 	b.mesh = null
+	return b
 
 
 func _build_lane() -> void:
@@ -610,10 +611,14 @@ func _build_lane() -> void:
 		bm.shader = load("res://bumper.gdshader")
 		bm.set_shader_parameter("base", ST["pad_a"] if i % 2 == 0 else ST["pad_b"])
 		bm.set_shader_parameter("glow", (ST["a"] as Color).lerp(Color(1, 1, 1), 0.35) if i % 2 == 0 else (ST["b"] as Color).lerp(Color(1, 1, 1), 0.35))
-		_bumper((i - N_SIDE - 0.5) * PITCH, gap - 0.02, lane_len, bm)
+		var bump := _bumper((i - N_SIDE - 0.5) * PITCH, gap - 0.02, lane_len, bm)
+		if i == N_SIDE or i == N_SIDE + 1:
+			skee.straight.append(bump)       # our own two: swapped for the V on the skee-ball lane
+			skee.pads.append(bm)
 	# our lane's wall colliders: springy, and taller than they look up to the pins so a hot kick can't hop out
 	for sd in [-1.0, 1.0]:
-		_static_box(Vector3(sd * (LANE_W * 0.5 + gap * 0.5), 1.1, -8.0), Vector3(gap, 2.4, 18.0), 0.1, 0.35)
+		skee.walls.append(_static_box(Vector3(sd * (LANE_W * 0.5 + gap * 0.5), 1.1, -2.75), Vector3(gap, 2.4, 7.5), 0.1, 0.35))
+		skee.walls.append(_static_box(Vector3(sd * (LANE_W * 0.5 + gap * 0.5), 1.1, -11.75), Vector3(gap, 2.4, 10.5), 0.1, 0.35))
 		_static_box(Vector3(sd * (LANE_W * 0.5 + gap * 0.5), WALL_H * 0.5 - 0.05, -18.6), Vector3(gap, WALL_H + 0.1, 3.2), 0.3, 0.3)
 	# turf run-up shared by every lane
 	_static_box(Vector3(0, -0.05, 3.7), Vector3(HALL_W * 2.0, 0.1, 5.4), 0.6, 0.0)
@@ -691,7 +696,7 @@ func _rack_pins(keep_down: Array) -> void:
 		if pins[i] != null and is_instance_valid(pins[i]):
 			pins[i].queue_free()
 		pins[i] = null
-		if i in keep_down:
+		if i in keep_down or skee.on:
 			continue
 		var rb := RigidBody3D.new()
 		rb.mass = 3.6 if zen else 6.6      # heavy enough that a soft kick leaves some standing
@@ -1032,6 +1037,7 @@ func _build_ball() -> void:
 	ball.contact_monitor = true
 	ball.max_contacts_reported = 6
 	ball.body_entered.connect(_ball_touched)
+	ball.collision_mask = 3        # the world, and the net
 	add_child(ball)
 	_load_options()
 	_setup_sound()
@@ -1298,7 +1304,7 @@ func _update_blur() -> void:
 		var hp := _char_pos()
 		body = Vector4(hp.x, 0, hp.z, 0.6)
 	# at the machines the room is what they are looking at, so it comes into focus
-	focus_amt = move_toward(focus_amt, 0.0 if state == State.ARCADE else 1.0, get_process_delta_time() * 2.0)
+	focus_amt = move_toward(focus_amt, 0.0 if state == State.ARCADE or (skee.on and state >= State.THROW) else (0.3 if skee.on else 1.0), get_process_delta_time() * 2.0)
 	var on_card := card_root != null and card_root.visible
 	var focus := 0.0 if on_card else focus_amt
 	blur_quad.visible = (drift != Vector3.ZERO or leg > 0.0 or focus > 0.0) and not on_card
@@ -1354,10 +1360,9 @@ func _setup_sound() -> void:
 func _apply_ball() -> void:
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(sound_vol * sound_vol, 0.00001)))
 	AudioServer.set_bus_mute(0, sound_vol < 0.01)
-	# the Settings sliders: how springy and how heavy the ball is
-	ball.physics_material_override.bounce = clampf(_bt("bounce_abs", lerpf(0.02, 0.84, ball_bounce) * _bt("bounce")), 0.0, 0.9)
-	ball.mass = _bt("kg", lerpf(2.5, 11.0, ball_weight) * _bt("mass"))
-	ball.gravity_scale = _bt("fall")
+	phys.apply(ball)
+	if cage != null:
+		cage.refresh()
 	if zen and snds.has("zen"):
 		snds["zen"].volume_db = linear_to_db(maxf(zen_music, 0.0001)) - 2.0
 
@@ -1373,8 +1378,6 @@ func _set_fullscreen(on: bool) -> void:
 func _load_options() -> void:
 	var cf := ConfigFile.new()
 	if cf.load("user://settings.cfg") == OK:
-		ball_bounce = clampf(float(cf.get_value("ball", "bounce", ball_bounce)), 0.0, 1.0)
-		ball_weight = clampf(float(cf.get_value("ball", "weight", ball_weight)), 0.0, 1.0)
 		var pp: Variant = cf.get_value("props", "places", {})
 		if pp is Dictionary:
 			for k in pp:
@@ -1393,8 +1396,6 @@ func _load_options() -> void:
 func _save_options() -> void:
 	var cf := ConfigFile.new()
 	cf.load("user://settings.cfg")
-	cf.set_value("ball", "bounce", ball_bounce)
-	cf.set_value("ball", "weight", ball_weight)
 	cf.set_value("look", "color", color_amt)
 	cf.set_value("screen", "full", fullscreen)
 	cf.set_value("play", "ragdoll", ragdoll_on)
@@ -1426,6 +1427,15 @@ func _squash_ball(delta: float) -> void:
 
 func _ball_touched(body: Node) -> void:
 	if state != State.ROLLING and state != State.SETTLING:
+		return
+	if body.has_meta("net"):
+		cage.rattle(ball.global_position, ball.linear_velocity.length())
+		return
+	if skee.on:
+		# tubs, boards and wire: a knock for each good hit
+		if ball.global_position.z < skee.START_Z - 0.5 and skee.got < 0 and Time.get_ticks_msec() - last_knock > 80:
+			last_knock = Time.get_ticks_msec()
+			_sfx("knock", lerpf(-20.0, -5.0, clampf(ball.linear_velocity.length() / 7.0, 0.0, 1.0)), randf_range(0.7, 1.0))
 		return
 	var v := ball.linear_velocity.length()
 	if body in pins:
@@ -1602,8 +1612,8 @@ func _paint_pins(m: ShaderMaterial, cols: Array) -> void:
 func _dress_fx() -> void:
 	if ball_fx == null:
 		return
-	var c: Array = shop.colors("ball")
-	ball_fx.setup(shop.worn["ball"], c[0] if not c.is_empty() else CHAR_INFO.get(CHARS[char_index], CHAR_INFO["skeeter"])["ball"][0])
+	var c: Array = shop.colors_of("ball", skee.ball_id())
+	ball_fx.setup(skee.ball_id(), c[0] if not c.is_empty() else CHAR_INFO.get(CHARS[char_index], CHAR_INFO["skeeter"])["ball"][0])
 	trail.material_override = ball_fx.tail if ball_fx.tail != null else ribbon_mat
 
 
@@ -1611,14 +1621,14 @@ func _dress() -> void:
 	_dress_fx()
 	# put the chosen ball and pins on the lane
 	if ball != null:
-		(ball.get_child(0) as MeshInstance3D).material_override = _ball_look(shop.colors("ball"), shop.finish())
+		(ball.get_child(0) as MeshInstance3D).material_override = _ball_look(shop.colors_of("ball", skee.ball_id()), shop.item("ball", skee.ball_id())[4])
 		_apply_ball()
 	if pin_mat != null:
 		_paint_pins(pin_mat, shop.colors("pin"))
 	if locker != null:
 		locker.dress()
 	if kick_panel != null:
-		var c: Array = shop.colors("ball")
+		var c: Array = shop.colors_of("ball", skee.ball_id())
 		kick_panel.ball_base = c[3] if c.size() > 3 else Color(1, 1, 1)
 		kick_panel.ball_col = c[0] if not c.is_empty() else CHAR_INFO.get(CHARS[char_index], CHAR_INFO["skeeter"])["ball"][0]
 
@@ -2263,9 +2273,13 @@ func _idle_step(delta: float) -> void:
 		idle_wait = randf_range(5.0, 10.0)
 
 
+func _ball_z() -> float:
+	return BALL_Z + (float(skee.back) if skee.on else 0.0)
+
+
 func _stance() -> Vector3:
 	# where they stands so that the strike frame puts their boot against the back of the ball
-	return Vector3(bowler_x, 0, BALL_Z + BALL_R + 0.03) - kick_off
+	return Vector3(bowler_x, 0, _ball_z() + BALL_R + 0.03) - kick_off
 
 
 func _bone(n: String) -> int:
@@ -2477,17 +2491,8 @@ func _build_camera() -> void:
 	add_child(path_dots)
 
 
-func _bt(key: String, usual := 1.0) -> float:
-	return float((BALL_TYPES.get(shop.worn.get("type", "own"), {}) as Dictionary).get(key, usual))
-
-
 func _kick_numbers(pw: float) -> Dictionary:
-	# what the chosen spot and power do to the ball
-	var sp: Vector2 = kick_panel.spot
-	var lift := maxf(sp.y, 0.0)
-	var drive := maxf(-sp.y, 0.0)
-	return {"speed": lerpf(6.0, 16.0, pw) * (1.0 + 0.16 * drive - 0.12 * lift) * _bt("speed"), "up": ((lerpf(0.2, 2.3, ball_bounce) + pw * 0.5) * (1.0 - drive * 0.9) + lift * 2.7) * _bt("up"),
-		"curl": -sp.x * _bt("curl"), "wild": 1.0 + drive * 0.5 + absf(sp.x) * 0.25}
+	return phys.kick(pw, kick_panel.spot)
 
 
 func _draw_path() -> void:
@@ -2510,21 +2515,23 @@ func _draw_path() -> void:
 	while k < mm.instance_count:
 		dist += step
 		var dt: float = step / float(n["speed"])
-		vx += float(n["curl"]) * CURL * step
+		vx += float(n["curl"]) * phys.BEND * step
 		x += vx * step
+		if skee.on:
+			lim = LANE_W * 0.5 - BALL_R + skee.FLARE * clampf((dist - skee.back) / 5.66, 0.0, 1.0)
 		if absf(x) > lim:
 			x = signf(x) * lim
 			vx = -vx * 0.45
-		vy -= 9.8 * _bt("fall") * dt
+		vy -= phys.gravity() * dt
 		y += vy * dt
 		if y < 0.0:
 			y = 0.0
 			vy = -vy * float(ball.physics_material_override.bounce) if vy < -0.6 else 0.0
 		if dist >= 0.35 + k * 0.38:
 			# fades out well before the pins: it helps you aim, it doesn't promise the strike
-			var f := 1.0 - smoothstep(6.5, 12.6, dist)
-			path_pts.append(Vector3(x, y + BALL_R, BALL_Z - dist))
-			mm.set_instance_transform(k, Transform3D(Basis(Vector3.UP, -vx).scaled(Vector3.ONE * maxf(f, 0.001)), Vector3(x, TURF_H + 0.02 + y, BALL_Z - dist)))
+			var f := 1.0 - (smoothstep(3.6, 5.6, dist - skee.back) if skee.on else smoothstep(6.5, 12.6, dist))
+			path_pts.append(Vector3(x, y + BALL_R, _ball_z() - dist))
+			mm.set_instance_transform(k, Transform3D(Basis(Vector3.UP, -vx).scaled(Vector3.ONE * maxf(f, 0.001)), Vector3(x, TURF_H + 0.02 + y, _ball_z() - dist)))
 			mm.set_instance_color(k, Color(tint, 0.35 + 0.6 * f))
 			k += 1
 
@@ -2622,6 +2629,7 @@ func _build_hud() -> void:
 	card_plate.offset_top = 34
 	card_plate.offset_bottom = 180
 	_build_gallery_ui(root)
+	skee.build_ui(root)
 	shop.build(root)
 	_build_settings_ui(root)
 	_build_controls_ui(root)
@@ -3395,7 +3403,7 @@ func _build_settings_ui(root: Control) -> void:
 			cf.save("user://settings.cfg")
 			get_tree().reload_current_scene())
 		arow.add_child(ab)
-	for opt in ([["Zen music", "zen_music", "off", "louder"]] if zen else []) + [["Sound", "sound_vol", "off", "loud"], ["Colors", "color_amt", "muted", "vivid"], ["Ball bounce", "ball_bounce", "flat", "super bouncy"], ["Ball weight", "ball_weight", "beach ball", "cannonball"]]:
+	for opt in ([["Zen music", "zen_music", "off", "louder"]] if zen else []) + [["Sound", "sound_vol", "off", "loud"], ["Colors", "color_amt", "muted", "vivid"]]:
 		var orow := HBoxContainer.new()
 		orow.add_theme_constant_override("separation", 14)
 		vb.add_child(orow)
@@ -3436,6 +3444,21 @@ func _build_settings_ui(root: Control) -> void:
 		orow.add_child(lo)
 		orow.add_child(sl)
 		orow.add_child(hi)
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 14)
+	vb.add_child(brow)
+	var blab := Label.new()
+	blab.text = "Ball physics"
+	blab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	blab.add_theme_font_size_override("font_size", 26)
+	brow.add_child(blab)
+	var bgo := _btn("CHOOSE OR TUNE YOUR BALL", 20, HOT)
+	bgo.pressed.connect(func() -> void:
+		_close_settings()
+		if state in [State.CARD, State.POSITION]:
+			shop.tab = 0
+			shop.start())
+	brow.add_child(bgo)
 	if _packs_dir() != "":
 		var prow := HBoxContainer.new()
 		prow.add_theme_constant_override("separation", 14)
@@ -4235,7 +4258,7 @@ func _build_gallery_ui(root: Control) -> void:
 		bs.set_corner_radius_all(28)
 		bs.set_border_width_all(6)
 		bs.border_color = Color.WHITE
-	bowl_button.pressed.connect(func(): if state == State.CARD and not gallery_open: _leave_card())
+	bowl_button.pressed.connect(func(): if state == State.CARD and not gallery_open: _play())
 	shop_button.pressed.connect(func(): if state == State.CARD and not gallery_open: shop.start())
 	gb.pressed.connect(_open_gallery)
 	# the gallery screen
@@ -4440,13 +4463,22 @@ func _enter_card() -> void:
 	_show_card(char_index)
 
 
-func _leave_card() -> void:
+func _play() -> void:
+	# the pond maps are for quiet bowling only
+	if zen:
+		_leave_card()
+	elif not skee.pick.open:
+		skee.pick.start()
+
+
+func _leave_card(game := "bowl") -> void:
 	state = State.WAIT
 	var tw := create_tween()
 	tw.tween_property(fade, "color:a", 1.0, 0.29)
 	await tw.finished
 	card_root.visible = false
 	card_ui.visible = false
+	skee.enter(game)
 	score_ui.visible = not zen
 	for z in zen_far:
 		z.visible = true
@@ -4611,6 +4643,8 @@ func _enter_position() -> void:
 	standing_before = _standing_list().size()
 	kick_panel.visible = true
 	kick_panel.power = 0.0
+	if skee.on:
+		skee.new_ball()
 	_dress()
 	_hints()
 
@@ -4660,13 +4694,16 @@ func _input(event: InputEvent) -> void:
 		elif event.is_action_pressed("ui_cancel") or event.is_action_pressed("wb_kick") or event.is_action_pressed("wb_gallery"):
 			_close_gallery()
 		return
+	if skee.pick.open:
+		skee.pick.input(event)
+		return
 	if state == State.CARD:
 		_card_input(event)
 		return
 	if event.is_action_pressed("wb_flop") and state in [State.POSITION, State.CELEBRATE, State.ROLLING, State.SETTLING]:
 		_flop(Vector3(randf_range(-0.6, 0.6), 1.2, randf_range(-1.2, 0.4)))
 		return
-	if event.is_action_pressed("wb_arcade") and state == State.POSITION and rag == null and not zen:
+	if event.is_action_pressed("wb_arcade") and state == State.POSITION and rag == null and not zen and not skee.on:
 		arcade.enter()
 		return
 	if event.is_action_pressed("wb_shop") and state == State.POSITION and rag == null:
@@ -4674,6 +4711,8 @@ func _input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("wb_lockers") and state in [State.POSITION, State.GAME_OVER]:
 		_back_to_lockers()
+		return
+	if skee.on and state == State.POSITION and rag == null and skee.grab(event):
 		return
 	# kick spot with the mouse: click or drag on the ball, or click a quick shot
 	if state == State.POSITION and (event is InputEventMouseButton or event is InputEventMouseMotion):
@@ -4728,6 +4767,10 @@ func _input(event: InputEvent) -> void:
 
 
 func _new_game() -> void:
+	if skee.on:
+		skee.again()
+		ball.visible = true
+		return
 	rolls.clear()
 	frame10.clear()
 	frame = 1
@@ -4780,7 +4823,8 @@ func _card_input(event: InputEvent) -> void:
 		_open_controls()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("wb_kick"):
-		_leave_card()
+		_play()
+		get_viewport().set_input_as_handled()
 
 
 func _start_throw() -> void:
@@ -4801,7 +4845,8 @@ func _start_throw() -> void:
 
 func _aim_and_spot(delta: float) -> void:
 	var am := Input.get_axis("wb_aim_left", "wb_aim_right")
-	aim_angle = clampf(aim_angle + am * deg_to_rad(5.0) * delta, -deg_to_rad(8.0), deg_to_rad(8.0))
+	var wide := 11.0 if skee.on else 8.0
+	aim_angle = clampf(aim_angle + am * deg_to_rad(5.0) * delta, -deg_to_rad(wide), deg_to_rad(wide))
 	# right stick or the arrow keys slide the kick spot
 	var st := Vector2(Input.get_joy_axis(pad_id, JOY_AXIS_RIGHT_X), Input.get_joy_axis(pad_id, JOY_AXIS_RIGHT_Y))
 	if st.length() < 0.2:
@@ -4829,12 +4874,14 @@ func _hints() -> void:
 		State.POSITION:
 			var bits: Array = []
 			if use_pad:
-				bits = ["L stick : move", "R stick : kick spot"]
+				bits = ["L stick : move the ball" if skee.on else "L stick : move", "R stick : kick spot"]
 			else:
 				bits = ["%s %s : move" % [k.call("move_left"), k.call("move_right")], "MOUSE : kick spot"]
+				if skee.on:
+					bits[0] = "%s %s %s %s / DRAG : move the ball" % [k.call("move_left"), k.call("move_right"), "W", "S"]
 			bits.append("%s %s : aim" % [k.call("aim_left"), k.call("aim_right")])
 			bits.append("HOLD %s : power" % k.call("kick"))
-			if not zen:
+			if not zen and not skee.on:
 				bits.append("%s : arcade" % k.call("arcade"))
 			bits.append("%s : unlocks" % k.call("shop"))
 			t = gap.join(bits)
@@ -4869,7 +4916,12 @@ func _hints() -> void:
 			t = gap.join(bits)
 	prompt.room = kick_panel.SIZE.x - 20.0 if kick_panel.visible else 0.0
 	prompt.text = t
-	prompt.visible = t != "" and not (settings_open or gallery_open or controls_open or shop.open)
+	prompt.visible = t != "" and not (settings_open or gallery_open or controls_open or shop.open or skee.pick.open)
+
+
+func _dead_centre() -> bool:
+	# the very middle of the Perfect zone
+	return absf(power - (kick_panel.GOOD.x + kick_panel.GOOD.y) * 0.5) <= 0.012
 
 
 func _release_ball() -> void:
@@ -4878,11 +4930,10 @@ func _release_ball() -> void:
 	kick_curl = kn["curl"]
 	# the Perfect zone goes exactly where it is aimed; past it, the harder they hits it, the wilder it can fly
 	perfect = power >= kick_panel.GOOD.x and power <= kick_panel.GOOD.y
-	var miss := 0.0 if perfect else lerpf(0.1, 0.7, power * power)
-	if power > kick_panel.WILD:
-		miss = lerpf(1.3, 2.4, (power - kick_panel.WILD) / (1.0 - kick_panel.WILD))
+	var miss: float = phys.stray(power, perfect, kick_panel.WILD)
+	speed *= phys.wobble(perfect)
 	aim_angle += deg_to_rad(randf_range(-1.0, 1.0) * miss * float(kn["wild"]))
-	if not zen and absf(power - (kick_panel.GOOD.x + kick_panel.GOOD.y) * 0.5) <= 0.012:
+	if not zen and _dead_centre():
 		_show_perfect()      # only for a dead-centre hit, so it stays special
 		_sfx("perfect", -8.0)
 	var dir := Vector3(sin(aim_angle), 0, -cos(aim_angle))
@@ -4898,6 +4949,10 @@ func _release_ball() -> void:
 	last_vy = 0.0
 	squash_v = -7.0
 	state = State.ROLLING
+	phys.fresh = 1.0
+	cage.kicked()
+	if skee.on:
+		skee.kicked()
 	_sfx("kick", lerpf(-6.0, 1.0, power), lerpf(0.85, 0.97, power))
 	for g in [fx_grass, fx_puff]:
 		g.global_position = Vector3(ball.global_position.x, 0.04, ball.global_position.z)
@@ -4928,7 +4983,7 @@ func _animate(delta: float) -> void:
 			pose_t = _run_phase()
 			if run_left <= 0.0:
 				_switch_anim("roll", k_in, true, 0.3 if gait == "walk" else 0.13)
-				if power >= HARD and not zen:
+				if _dead_centre() and not zen:      # the side-on slow motion is saved for a flawless kick
 					side_cam = true
 					cam_snap = true
 				blend_vel = kick_dir * run_v
@@ -4954,10 +5009,15 @@ func _animate(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if skee.on:
+		skee.step(delta)
 	match state:
 		State.POSITION when not shop.open:
 			var mv := Input.get_axis("wb_move_left", "wb_move_right")
-			bowler_x = clampf(bowler_x + mv * 0.7 * delta, -0.55, 0.55)
+			var side: float = skee.SPOT if skee.on else 0.55
+			bowler_x = clampf(bowler_x + mv * 0.7 * delta, -side, side)
+			if skee.on:
+				skee.slide(delta)
 			_aim_and_spot(delta)
 		State.POWER:
 			t_osc += delta
@@ -4970,39 +5030,39 @@ func _physics_process(delta: float) -> void:
 			var vy := ball.linear_velocity.y
 			if vy - last_vy > 0.7 and ball.global_position.y < BALL_R + 0.12:
 				# it just landed
+				if roll_time > 0.1:
+					phys.landed(ball)
 				squash_v -= clampf((vy - last_vy) * 2.6, 0.0, 11.0)
 				_sfx("wall", clampf(-20.0 + (vy - last_vy) * 4.0, -20.0, -5.0), randf_range(1.15, 1.35))
 			last_vy = vy
 			var p := ball.global_position
-			# curl from the kick spot: a steady bend that depends on distance, not speed, so the dotted line stays true
-			if kick_curl != 0.0 and not pins_hit and p.z > -17.4:
-				var vz := ball.linear_velocity.z
-				ball.apply_central_force(Vector3(kick_curl * CURL * vz * vz * ball.mass, 0, 0))
-			if _bt("air", 0.0) > 0.0:
-				var v := ball.linear_velocity
-				ball.apply_central_force(-v * v.length() * _bt("air", 0.0) * ball.mass)
-			# Hook is real side spin: A/D revs the ball up while it skids on the oil,
-			# then the dry back end grips that spin and the ball turns into the pins.
-			# Godot uses the lower friction of two bodies, so the ball carries the lane's grip:
-			# oiled front = skid, dry back end = bite, pin deck = grippy
-			var grip := 0.03 if p.z > OIL_END else (0.17 if p.z > -17.4 else 0.4)
-			if ball.physics_material_override.friction != grip:
-				ball.physics_material_override.friction = grip
-			if p.z > OIL_END and p.y > 0.0 and absf(p.x) < LANE_W * 0.5:
+			if not pins_hit and p.z > (skee.START_Z if skee.on else -17.4):
+				phys.bend(ball, kick_curl)
+			phys.drag(ball)
+			cage.step(delta)
+			if skee.on:
+				skee.roll(delta)
+				_draw_path()
+				return
+			# Hook is real side spin: A/D revs the ball up while it skids on the slick front of the lane,
+			# then the back end grips that spin and the ball turns into the pins
+			phys.lane_grip(ball)
+			if p.z > phys.LANE_ZONES[0] and p.y > 0.0 and absf(p.x) < LANE_W * 0.5:
 				var hook := _hook_input()
-				if hook != 0.0 and absf(spin + hook * 60.0 * delta) <= MAX_SPIN:
+				if hook != 0.0 and absf(spin + hook * 60.0 * delta) <= phys.SIDE_SPIN:
 					spin += hook * 60.0 * delta
 					ball.angular_velocity.z -= hook * 60.0 * delta
-			if p.z < DECK_END - 0.2 or roll_time > 14.0 or (pins_hit and roll_time - hit_at > 3.3) or (roll_time > 2.0 and ball.linear_velocity.length() < 0.15):
+			if cage.ouch > 1.3 or p.z > 4.5 or p.z < DECK_END - 0.2 or roll_time > 14.0 or (pins_hit and roll_time - hit_at > 3.3) or (roll_time > 2.0 and ball.linear_velocity.length() < 0.15):
 				state = State.SETTLING
 				settle_time = 0.0
 		State.SETTLING:
 			settle_time += delta
+			cage.step(delta)
 			var moving := false
 			for pin in pins:
 				if pin != null and is_instance_valid(pin) and pin.global_position.y > 0.0 and pin.linear_velocity.length() > 0.06:
 					moving = true
-			if (settle_time > 1.6 and not moving) or settle_time > 5.5:
+			if ((settle_time > 1.6 and not moving) or settle_time > 5.5) and (not cage.coming_back() or settle_time > 11.0):
 				_score_roll()
 	_draw_path()
 
@@ -5012,7 +5072,7 @@ func _hook_input() -> float:
 
 
 func _hold_ball() -> void:
-	ball.global_position = Vector3(bowler_x, BALL_R + TURF_H * 0.3, BALL_Z)
+	ball.global_position = Vector3(bowler_x, BALL_R + TURF_H * 0.3, _ball_z())
 
 
 func _zen_roll() -> void:
@@ -5141,11 +5201,14 @@ func _after_celebrate() -> void:
 
 
 func _process(delta: float) -> void:
+	cage.frame(delta)
+	if skee.on:
+		skee.frame(delta / maxf(Engine.time_scale, 0.01))
 	if slow_until > 0 and Time.get_ticks_msec() > slow_until:
 		slow_until = 0
 	if slow_until == 0 and not side_cam:
 		# the pins go down a touch slower than life. Time slows, not the physics, so the scores stay the same
-		Engine.time_scale = 0.88 if pins_hit and state in [State.ROLLING, State.SETTLING] else 1.0
+		Engine.time_scale = skee.pace() if skee.on else (0.88 if pins_hit and state in [State.ROLLING, State.SETTLING] else 1.0)
 	if side_cam and slow_until == 0:
 		# the strike itself plays slowed down, so the leg and the streaks can be seen
 		Engine.time_scale = 0.38 if _kt() > 0.5 else 1.0
@@ -5183,12 +5246,20 @@ func _process(delta: float) -> void:
 		cp = party_at
 	if side_cam:
 		# low, from the side, as the boot comes through
-		target_pos = Vector3(bowler_x - 2.35, 0.78, -0.75)
-		look = Vector3(bowler_x, 0.62, -0.05)
+		target_pos = Vector3(bowler_x - 2.35, 0.78, _ball_z() - 0.8)
+		look = Vector3(bowler_x, 0.62, _ball_z() - 0.1)
 		speed = 30.0
 	elif state == State.ROLLING or state == State.SETTLING:
 		var bp := ball.get_global_transform_interpolated().origin
-		if roll_cam == 0 and roll_time > 0.64:
+		if roll_cam != 3 and (cage.ouch > 0.0 or (cage.coming_back() and roll_time > 1.0 and bp.z > -6.5 and bp.z < 1.0)):
+			roll_cam = 3
+			_cut_trail()
+			cam_snap = true                    # it is coming back: cut round to see their face
+		if roll_cam == 3:
+			pass
+		elif skee.on:
+			roll_cam = 0
+		elif roll_cam == 0 and roll_time > 0.64:
 			roll_cam = 1
 			_cut_trail()
 			cam_snap = true                    # cut to the side tracking shot as the ball leaves their hand
@@ -5196,7 +5267,17 @@ func _process(delta: float) -> void:
 			roll_cam = 2
 			_cut_trail()
 			cam_snap = true                    # cut to the pin camera for the hit
-		if roll_cam == 0:
+		if roll_cam == 3:
+			var rc: Array = cage.camera()
+			target_pos = rc[0]
+			look = rc[1]
+			speed = rc[2]
+		elif skee.on:
+			var sc: Array = skee.camera(bp)
+			target_pos = sc[0]
+			look = sc[1]
+			speed = sc[2]
+		elif roll_cam == 0:
 			# stay behind them for the strike itself, dropping towards the ball as it leaves
 			target_pos = Vector3(cp.x * 0.5 + 0.35, 0.95, 2.6)
 			look = Vector3(bp.x, 0.25, bp.z - 1.5)
