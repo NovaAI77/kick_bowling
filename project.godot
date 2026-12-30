@@ -6,6 +6,7 @@ config_version=5
 config/name="Kick Strikers"
 run/main_scene="res://boot.tscn"
 config/features=PackedStringArray("4.6", "Forward Plus")
+config/icon="res://icon.png"
 
 [display]
 
