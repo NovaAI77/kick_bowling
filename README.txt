@@ -7,6 +7,8 @@ Kick Strikers - Godot 4.6.1 project
 main.gd        the whole game
 yard.gd        the backyard arenas (barn, fences, corn, porch, truck)
 zen.gd         the Zen Pond arenas
+unlocks.gd     tokens and the shop (balls, pins, streaks, machines)
+ball_fx.gd     tails and bursts of the special balls
 characters/    playable models and animations
 cards/         locker room models
 props/         the bowling pin

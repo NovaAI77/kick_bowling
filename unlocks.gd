@@ -2,7 +2,7 @@ extends Control
 # Tokens and what they unlock: balls, pins, kick streaks and arcade machines. Also the screen where they are picked.
 
 const Pop = preload("res://pop.gd")
-const TABS := [["type", "BALL TYPE"], ["ball", "COLORS"], ["pin", "PINS"], ["streak", "STREAKS"], ["machine", "MACHINES"]]
+const TABS := [["type", "BALL TYPE"], ["ball", "COLORS"], ["ball", "SPECIAL"], ["pin", "PINS"], ["streak", "STREAKS"], ["machine", "MACHINES"]]
 const START := 10
 # id, name, price, then the colours
 const ITEMS := {
@@ -13,17 +13,28 @@ const ITEMS := {
 		["cannon", "Cannonball", 30, ["2a2a34", "050507", "8f8fa8", "55556a"], ["Slow and massive.", "Barely curls or hops."]],
 		["real", "Real Soccer Ball", 0, ["17171d", "050507", "ffffff", "fbfaff"], ["Real weight, bounce,", "swerve and dip."]],
 	],
+	# colours, then which surface it has (see ball.gdshader)
 	"ball": [
-		["own", "Own", 0, []],
-		["classic", "Classic", 5, ["17171d", "050507", "ffffff", "fbfaff"]],
-		["lime", "Lime", 10, ["6fdc1e", "0c2a05", "e8ffb0", "fbfaff"]],
-		["ocean", "Ocean", 10, ["0a74e8", "031030", "9fe0ff", "fbfaff"]],
-		["grape", "Grape", 10, ["7a22e0", "150430", "dcb0ff", "fbfaff"]],
-		["orange", "Fireball", 15, ["ff6a0a", "300a02", "ffe08a", "fff3d8"]],
-		["bubble", "Bubblegum", 20, ["ff4f9e", "3a0420", "ffd0e8", "ffd9ec"]],
-		["mint", "Mint Chip", 20, ["4a2a1c", "1a0c06", "d8fff0", "a8f0d4"]],
-		["night", "Midnight", 30, ["ffc02e", "080414", "8f8aff", "3b2f86"]],
-		["gold", "Champion", 40, ["b3680a", "2a1402", "fff0b0", "ffd76a"]],
+		["own", "Own", 0, [], 1],
+		["classic", "Black", 5, ["17171d", "050507", "ffffff", "fbfaff"], 0],
+		["red", "Red", 5, ["d81e1e", "1a0606", "ffffff", "fbfaff"], 0],
+		["blue", "Blue", 5, ["1450d8", "060c1e", "ffffff", "fbfaff"], 0],
+		["green", "Green", 5, ["12913c", "05180b", "ffffff", "fbfaff"], 0],
+		["yellow", "Yellow", 5, ["ffc60a", "1e1604", "ffffff", "fbfaff"], 0],
+		["amber", "Orange", 5, ["ff6f0f", "1e0c04", "ffffff", "fbfaff"], 0],
+		["pink", "Pink", 5, ["ff4f9e", "220714", "ffffff", "fbfaff"], 0],
+		["purple", "Purple", 5, ["7327d6", "10061e", "ffffff", "fbfaff"], 0],
+		["sky", "Sky Blue", 5, ["2fb4f0", "06161e", "ffffff", "fbfaff"], 0],
+		["lime", "Lime", 10, ["6fdc1e", "0c2a05", "e8ffb0", "fbfaff"], 2],
+		["ocean", "Ocean", 10, ["0a74e8", "031030", "9fe0ff", "fbfaff"], 3],
+		["grape", "Grape", 10, ["7a22e0", "150430", "dcb0ff", "5a18b8"], 4],
+		["orange", "Fireball", 15, ["ff5a0a", "300a02", "ffd24a", "2a1008"], 5],
+		["bubble", "Bubblegum", 20, ["ff4f9e", "7a0f46", "ffd0e8", "ffd9ec"], 6],
+		["mint", "Mint Chip", 20, ["4a2a1c", "2a140c", "d8fff0", "a8f0d4"], 7],
+		["night", "Midnight", 30, ["ffc02e", "080414", "8f8aff", "2b2478"], 8],
+		["bronze", "Bronze Ball", 40, ["b8672c", "3a1206", "ffd2a0", "c9793a"], 9],
+		["silver", "Silver Ball", 70, ["b9c2ce", "1c2430", "ffffff", "dfe5ec"], 9],
+		["golden", "Golden Ball", 150, ["f2a500", "8e0f02", "fff0b0", "ffbd12"], 9],
 	],
 	"pin": [
 		["own", "Own", 0, []],
@@ -114,6 +125,10 @@ func colors(kind: String) -> Array:
 	return (item(kind, worn[kind])[3] as Array).map(func(c: String) -> Color: return Color(c))
 
 
+func finish() -> int:
+	return item("ball", worn["ball"])[4]
+
+
 func earn(n: int) -> void:
 	if n <= 0:
 		return
@@ -179,8 +194,8 @@ func build(root: Control) -> void:
 		b.shop = self
 		b.is_tab = true
 		b.id = TABS[i][1]
-		b.position = Vector2(20 + i * 180, 110)
-		b.size = Vector2(170, 56)
+		b.position = Vector2(20 + i * 151, 110)
+		b.size = Vector2(144, 56)
 		b.pressed.connect(show_tab.bind(i))
 		body.add_child(b)
 		tab_btns.append(b)
@@ -212,11 +227,13 @@ func _fill() -> void:
 			per = 4
 			big = true
 		var sz := Vector2(1360.0 / per - 16.0, 588 if big else 286)
-		for i in ITEMS[kind].size():
+		# plain colours and special balls are the same kind of thing on two pages
+		var shelf: Array = ITEMS[kind] if kind != "ball" else ITEMS[kind].filter(func(x: Array) -> bool: return (x[4] >= 2) == (TABS[t][1] == "SPECIAL"))
+		for i in shelf.size():
 			var c := Cell.new()
 			c.shop = self
 			c.kind = kind
-			c.id = ITEMS[kind][i][0]
+			c.id = shelf[i][0]
 			c.position = Vector2((i % per) * (sz.x + 16), floorf(float(i) / per) * (sz.y + 16))
 			c.size = sz
 			c.pressed.connect(_press.bind(c))
@@ -230,7 +247,7 @@ func _fill() -> void:
 			vp.size = Vector2i(int(sz.x) - 24, int(sz.y) - 104)
 			vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 			c.add_child(vp)
-			_stage(vp, kind, ITEMS[kind][i])
+			_stage(vp, kind, shelf[i])
 			var tr := TextureRect.new()
 			tr.texture = vp.get_texture()
 			tr.position = Vector2(12, 14)
@@ -267,13 +284,10 @@ func _stage(vp: SubViewport, kind: String, it: Array) -> void:
 		var mi := MeshInstance3D.new()
 		n.add_child(mi)
 		if kind in ["ball", "type"]:
-			var s := SphereMesh.new()
-			s.radius = 0.5
-			s.height = 1.0
-			mi.mesh = s
-			mi.material_override = g._ball_look(it[3] if not it[3].is_empty() or kind == "ball" else [])
+			mi.mesh = g.ball_mesh(0.5)
+			mi.material_override = g._ball_look(it[3], it[4] if kind == "ball" else (1 if it[3].is_empty() else 0))
 			(mi.material_override.next_pass as ShaderMaterial).set_shader_parameter("width", 0.014)
-			cm.position = Vector3(0, 0, 2.25) if kind == "ball" else Vector3(0, -0.12, 3.5)
+			cm.position = Vector3(0, 0, 2.3) if kind == "ball" else Vector3(0, -0.12, 3.5)
 			n.rotation.x = 0.35
 		else:
 			mi.mesh = g.pin_mesh
@@ -398,7 +412,7 @@ class Cell extends Button:
 
 	func dress() -> void:
 		if pic != null:
-			pic.modulate = Color.WHITE if shop.has(kind, id) and shop.fits(kind, id) else Color(0.86, 0.83, 0.92)
+			pic.modulate = Color.WHITE if shop.has(kind, id) and shop.fits(kind, id) else Color(0.9, 0.9, 0.88)
 		queue_redraw()
 
 	func _draw() -> void:
@@ -408,13 +422,13 @@ class Cell extends Button:
 			var on: bool = id == shop.TABS[shop.tab][1]
 			Pop.box(self, r, 20, Pop.AMBER if on else (Pop.PINK if id == "BACK" else Pop.PURPLE), Color.WHITE if hot else Pop.INK, 5, 6)
 			Pop.shine(self, r)
-			Pop.text(self, id, Vector2(size.x * 0.5, 39), 26, Color.WHITE)
+			Pop.text(self, id, Vector2(size.x * 0.5, 38), 22 if id != "BACK" else 26, Color.WHITE)
 			return
 		var it: Array = shop.item(kind, id)
 		var fit: bool = shop.fits(kind, id)
 		var mine: bool = shop.has(kind, id) and fit
 		var on: bool = shop.worn.get(kind, "") == id
-		Pop.box(self, r, 24, Color("fff6d6") if on else (Color("ece4ff") if mine else Color("6a57a0")), Pop.AMBER if on else (Pop.PINK if hot else Color("6d2bd9")), 6, 7)
+		Pop.box(self, r, 24, Color("fff6d6") if on else (Color("f3ead4") if mine else Color("3a6b4c")), Pop.AMBER if on else (Pop.PINK if hot else Color("1f5a37")), 6, 7)
 		if kind == "streak":
 			for q in 2:
 				var pts := PackedVector2Array()

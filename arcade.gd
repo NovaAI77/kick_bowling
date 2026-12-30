@@ -6,7 +6,7 @@ const KINDS := ["keepy", "penalty", "pins"]
 const NAMES := {"keepy": "Keepy Uppy", "penalty": "Penalty Rush", "pins": "Pin Panic"}
 const COLS := {"keepy": Color(1, 0.38, 0.225), "penalty": Color(0.1, 0.72, 1.0), "pins": Color(1.0, 0.6, 0.12)}
 const LEAN := 0.1974           # how far the screens tip back
-const STAND := 0.82            # how far from the middle of the machine they stands
+const STAND := 0.76            # how far from the middle of the machine they stands
 const PACE := 1.45
 
 var g                          # main.gd
@@ -116,9 +116,7 @@ func mesh(k: String) -> ArrayMesh:
 		var s := SphereMesh.new()
 		s.radius = b[1]
 		s.height = b[1] * 2
-		s.radial_segments = 32
-		s.rings = 16
-		mi.mesh = s
+		mi.mesh = s if b[2] == red else g.ball_mesh(b[1])
 		mi.position = b[0]
 		mi.material_override = b[2]
 		deck.add_child(mi)

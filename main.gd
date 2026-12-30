@@ -26,7 +26,8 @@ var CHAR_INFO := {
 	"rei": {"realistic": false, "ball": [Color(0.04, 0.22, 0.7), Color(0.08, 0.0569, 0.0366), Color(0.55, 0.85, 1.0)], "locker": Color(0.16, 0.42, 0.78)},
 	"skeeter": {"realistic": false, "ball": [Color(0.03, 0.26, 0.13), Color(0.05, 0.03, 0.01), Color(1.0, 0.9, 0.7), Color(0.97, 0.93, 0.82)], "pins": [Color(0.97, 0.93, 0.83), Color(0.62, 0.13, 0.08), Color(0.08, 0.34, 0.19), Color(0.9, 0.62, 0.16)], "locker": Color(0.12, 0.42, 0.24)},
 }
-const CHAR_HEIGHT := 1.68
+const SIZE := 0.9                 # how big the players on the lanes are; 1.0 = the first builds. Steps and close cameras follow it
+const CHAR_HEIGHT := 1.68 * SIZE
 const ANIMS := {"roll": "res://characters/kick_big.scn", "tap": "res://characters/kick.fbx", "rally": "res://characters/rallying.fbx",
 	"idle": "res://characters/moves.glb#Idle_7", "idle_hand": "res://characters/moves.glb#Idle_15", "idle_stretch": "res://characters/moves.glb#Idle_03", "walk": "res://characters/moves.glb#Walking", "run": "res://characters/moves.glb#Running",
 	"miss": "res://characters/miss.fbx", "victory": "res://characters/victory.fbx",
@@ -49,9 +50,9 @@ const HARD := 0.7              # above this they sprints, the camera cuts to the
 # their two kicks: where the run-up joins the clip (right foot planted, left leg swinging through) and when the boot meets the ball
 const KICKS := {"roll": [1.06, 1.478], "tap": [0.35, 0.72]}
 const RUN_MATCH := 0.555      # the same moment in the running clip
-const RUN_STRIDE := 3.0       # metres covered by one loop of the running clip
+const RUN_STRIDE := 3.0 * SIZE       # metres covered by one loop of the running clip
 const WALK_MATCH := 0.913     # the same two numbers for the walking clip
-const WALK_STRIDE := 1.61
+const WALK_STRIDE := 1.61 * SIZE
 const BALL_Z := 0.05          # the ball waits just behind the kick line
 # limbs whose rest direction differs between their A-pose rig and the animation's T-pose rig
 const DIR_FIX := {"LeftShoulder": "LeftArm", "LeftArm": "LeftForeArm", "LeftForeArm": "LeftHand",
@@ -84,7 +85,7 @@ var smooth_cache := {}
 var model_note := ""
 var fx_grass: GPUParticles3D
 var fx_puff: GPUParticles3D
-var fx_hit: GPUParticles3D
+var ball_fx                     # ball_fx.gd: tails and bursts of the special balls
 var fx_confetti: GPUParticles3D
 var trail: MeshInstance3D
 var trail_mesh: ImmediateMesh
@@ -234,6 +235,8 @@ var pack_note := ""
 var pack_files := {}           # player id -> the .zip they came in
 var pack_dialog: FileDialog
 var card_drag := false
+var ball_meshes := {}
+var ribbon_mat: ShaderMaterial
 var card_spin := 0.4            # radians per second
 var card_rest := 0.0            # seconds since they were last touched
 var card_moved := 0.0
@@ -477,10 +480,24 @@ func _tex_mat(tex_name: String, metres_per_tile: float, tint: Color, rough: floa
 	return m
 
 
-func _ball_mat(a: Color, b: Color, c: Color) -> ShaderMaterial:
+func ball_mesh(radius: float) -> ArrayMesh:
+	# the golden ball model, cut to its panels (props/ball.res, radius 1) and made once for each size
+	if not ball_meshes.has(radius):
+		var a: Array = (load("res://props/ball.res") as ArrayMesh).surface_get_arrays(0)
+		var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		for i in v.size():
+			v[i] *= radius
+		a[Mesh.ARRAY_VERTEX] = v
+		var am := ArrayMesh.new()
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+		ball_meshes[radius] = am
+	return ball_meshes[radius]
+
+
+func _ball_mat(a: Color, b: Color, c: Color, finish := 0) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = load("res://ball.gdshader")
-	m.set_shader_parameter("panel_tex", load("res://tex/soccer_ball.png"))
+	m.set_shader_parameter("finish", finish)
 	m.set_shader_parameter("color_a", a)
 	m.set_shader_parameter("color_b", b)
 	m.set_shader_parameter("color_c", c)
@@ -859,10 +876,7 @@ func _ball_rack(x: float, z: float) -> void:
 			_tube_on(edge, 0.011, _glow(ST["a"], 1.1), holder)
 			# soccer-ball badge
 			var badge := MeshInstance3D.new()
-			var bs := SphereMesh.new()
-			bs.radius = 0.12
-			bs.height = 0.24
-			badge.mesh = bs
+			badge.mesh = ball_mesh(0.12)
 			badge.material_override = _ball_mat(Color(1, 0.388, 0.235), Color(0.2, 0.14, 0.0884), Color(1, 1, 1))
 			badge.scale = Vector3(0.16, 1, 1)
 			badge.position = Vector3(f, 0.3, 0.03)
@@ -877,12 +891,7 @@ func _ball_rack(x: float, z: float) -> void:
 		_tube_on([Vector3(tx - 0.15, ty + 0.05, -half), Vector3(tx - 0.15, ty + 0.05, half)], 0.012, chrome, n)
 		for k in 5:
 			var b := MeshInstance3D.new()
-			var sm := SphereMesh.new()
-			sm.radius = BALL_R
-			sm.height = BALL_R * 2.0
-			sm.radial_segments = 48
-			sm.rings = 24
-			b.mesh = sm
+			b.mesh = ball_mesh(BALL_R)
 			b.material_override = _ball_mat(cols[(k + tier * 2) % 5], Color(0.12, 0.0869, 0.058), Color(1, 1, 1))
 			b.position = Vector3(tx, ty + 0.108, -0.64 + k * 0.32)
 			b.rotation = Vector3(k * 1.3 + tier, k * 0.7, 0.4 + tier)
@@ -1011,12 +1020,7 @@ func _build_ball() -> void:
 	ball.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
 	ball.freeze = true
 	var mi := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = BALL_R
-	sm.height = BALL_R * 2
-	sm.radial_segments = 64
-	sm.rings = 32
-	mi.mesh = sm
+	mi.mesh = ball_mesh(BALL_R)
 	mi.material_override = _ball_mat(Color(0.62, 0.139, 0.0182), Color(0.16, 0.11, 0.067), Color(0.6, 0.8, 1.0))
 	ball.add_child(mi)
 	var cs := CollisionShape3D.new()
@@ -1107,7 +1111,9 @@ func _build_effects() -> void:
 	puff.radial_segments = 12
 	puff.rings = 6
 	fx_puff = _burst(16, 0.45, puff, Vector2(0.4, 1.3), 80.0, 0.3, [Color(1, 1, 1), Color(0.92, 0.95, 1.0)], Vector3.ZERO, 2.5)
-	fx_hit = _burst(22, 0.5, puff, Vector2(1.0, 3.2), 90.0, 0.0, [Color(1, 1, 1), Color(1.0, 0.85, 0.35), Color(1, 0.51, 0.388)], Vector3(0.3, 0.1, 0.1), 5.0)
+	ball_fx = load("res://ball_fx.gd").new()
+	ball_fx.g = self
+	add_child(ball_fx)
 	var paper := QuadMesh.new()
 	paper.size = Vector2(0.035, 0.055)
 	fx_confetti = _burst(420, 4.0, paper, Vector2(0.2, 1.4), 180.0, -0.9, [HOT, Color(0.2, 0.85, 1.0), GOLD, Color(0.364, 0.78, 0.572), Color(1, 1, 1)], Vector3(2.2, 0.5, 1.8), 0.4)
@@ -1119,6 +1125,8 @@ func _build_effects() -> void:
 	var tm := ShaderMaterial.new()
 	tm.shader = load("res://ribbon.gdshader")
 	trail.material_override = tm
+	ribbon_mat = tm
+	_dress_fx()
 	trail.custom_aabb = AABB(Vector3(-6, -2, -24), Vector3(12, 8, 34))
 	add_child(trail)
 	# motion blur is one screen-sized sheet drawn before the glowing things, which stay crisp on top
@@ -1210,11 +1218,12 @@ func _strand(pts: Array, sgn: float, wide: float, col: Color, strong: float, lif
 			across = -across
 		last = across
 		var f := clampf(1.0 - (fx_clock - float(pts[i][1])) / life, 0.0, 1.0)
-		var w := across * wide * sqrt(f)
+		var w := across * wide * (sqrt(f) if ball_fx.tail == null else lerpf(0.45, 1.0, f))
 		var a := strong * smoothstep(0.0, 0.7, f) * smoothstep(0.5, 1.5, eye.distance_to(c))
 		for sd in [1.0, -1.0]:
 			trail_mesh.surface_set_color(Color(col, a))
 			trail_mesh.surface_set_uv(Vector2(f, 0.5 + 0.5 * sd))
+			trail_mesh.surface_set_uv2(Vector2(pts[i][3], 0.0))
 			trail_mesh.surface_add_vertex(c + w * sd)
 	trail_mesh.surface_end()
 
@@ -1223,12 +1232,13 @@ func _update_trail(delta: float) -> void:
 	fx_clock += delta
 	trail_mesh.clear_surfaces()
 	var hard := smoothstep(SOFT, HARD, power)
-	var life := lerpf(0.34, 0.24, hard)
+	var life: float = lerpf(0.34, 0.24, hard) * (ball_fx.tail_long if ball_fx.tail != null else 1.0)
 	var rolling := state == State.ROLLING or state == State.SETTLING
 	var head := ball.get_global_transform_interpolated().origin
 	if not rolling:
 		trail_pts.clear()
-	elif state == State.ROLLING and ball.visible and head.y > 0.0:
+	ball_fx.follow(head, ball.linear_velocity, state == State.ROLLING and ball.visible and head.y > 0.0 and head.z > DECK_END - 0.1, delta)
+	if state == State.ROLLING and ball.visible and head.y > 0.0:
 		if trail_pts.is_empty() and not foot_pts.is_empty():
 			trail_s += (foot_pts[-1][0] as Vector3).distance_to(head)
 		_lay(trail_pts, head, BALL_R * 0.6)
@@ -1245,6 +1255,12 @@ func _update_trail(delta: float) -> void:
 	if pts.size() < 3:
 		return
 	pts = _soften(_soften(pts))
+	if ball_fx.tail != null:
+		# a special ball brings its own tail instead of the streaks
+		for p in pts:
+			p[2] = 0.0
+		_strand(pts, 1.0, BALL_R * ball_fx.tail_wide, Color(1, 1, 1), 1.0 if power >= SOFT else 0.5, life)
+		return
 	if power < SOFT:
 		# just a faint glow behind a slow ball
 		for p in pts:
@@ -1417,8 +1433,7 @@ func _ball_touched(body: Node) -> void:
 			hit_at = roll_time
 			_rumble(0.6, 0.9, 0.35)
 			shake = clampf(v / 11.0, 0.3, 1.0)
-			fx_hit.global_position = ball.global_position + Vector3(0, 0.12, -0.1)
-			fx_hit.restart()
+			ball_fx.strike(ball.global_position)
 			_sfx("pins", lerpf(-9.0, 1.0, clampf(v / 9.0, 0.0, 1.0)), randf_range(0.93, 1.03))
 		else:
 			# pins bumping about: only real hits, and never a rattle of them
@@ -1562,12 +1577,12 @@ func _build_bowler() -> void:
 	bowler.position = _stance() + _root_for("idle")
 
 
-func _ball_look(cols: Array) -> ShaderMaterial:
+func _ball_look(cols: Array, finish := 0) -> ShaderMaterial:
 	# panels, lines, shine and the light panels; nothing given = the player's own ball
 	var c: Array = cols.map(func(x: Variant) -> Color: return Color(x))
 	if c.is_empty():
 		c = CHAR_INFO.get(CHARS[char_index], CHAR_INFO["skeeter"])["ball"]
-	var m := _ball_mat(c[0], c[1], c[2])
+	var m := _ball_mat(c[0], c[1], c[2], finish)
 	if c.size() > 3:
 		m.set_shader_parameter("base", c[3])
 	return m
@@ -1583,10 +1598,19 @@ func _paint_pins(m: ShaderMaterial, cols: Array) -> void:
 		m.set_shader_parameter(["body", "panels", "stripe", "crown"][q], pc[q])
 
 
+func _dress_fx() -> void:
+	if ball_fx == null:
+		return
+	var c: Array = shop.colors("ball")
+	ball_fx.setup(shop.worn["ball"], c[0] if not c.is_empty() else CHAR_INFO.get(CHARS[char_index], CHAR_INFO["skeeter"])["ball"][0])
+	trail.material_override = ball_fx.tail if ball_fx.tail != null else ribbon_mat
+
+
 func _dress() -> void:
+	_dress_fx()
 	# put the chosen ball and pins on the lane
 	if ball != null:
-		(ball.get_child(0) as MeshInstance3D).material_override = _ball_look(shop.colors("ball"))
+		(ball.get_child(0) as MeshInstance3D).material_override = _ball_look(shop.colors("ball"), shop.finish())
 		_apply_ball()
 	if pin_mat != null:
 		_paint_pins(pin_mat, shop.colors("pin"))
@@ -2250,7 +2274,7 @@ func _idle_step(delta: float) -> void:
 	if (mv > 0.0 and bowler_x >= 0.549) or (mv < 0.0 and bowler_x <= -0.549):
 		mv = 0.0
 	yaw = lerp_angle(yaw, -mv * deg_to_rad(68.0), 1.0 - exp(-delta * 9.0))
-	pose_t += delta * (0.72 if cur_anim == "walk" else 1.0)
+	pose_t += delta * (0.72 / SIZE if cur_anim == "walk" else 1.0)
 	if mv != 0.0:
 		if cur_anim != "walk":
 			_switch_anim("walk", 0.0, true, 0.22)
@@ -5235,8 +5259,8 @@ func _process(delta: float) -> void:
 	elif state == State.CELEBRATE:
 		# come round in front of them for the celebration
 		var orb := 0.5 - (pose_t - (party_from if cur_anim in party else 0.0)) * 0.13
-		target_pos = Vector3(cp.x + sin(orb) * 2.7, 1.2, cp.z - cos(orb) * 2.7)
-		look = Vector3(cp.x, 0.95, cp.z)
+		target_pos = Vector3(cp.x + sin(orb) * 2.5, 1.2 * SIZE, cp.z - cos(orb) * 2.5)
+		look = Vector3(cp.x, 0.95 * SIZE, cp.z)
 		speed = 2.5
 	else:
 		# behind their for lining up the shot: over the shoulder, looking down the lane
